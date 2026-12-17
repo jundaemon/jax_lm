@@ -40,12 +40,21 @@ def _forward_linear(w: jax.Array, b: jax.Array, X: jax.Array) -> jax.Array:
 # full forward pass, written only for this architecture thus not portable
 @jax.jit
 def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
-    embedding_table = params[0]
-    # shape change from (batch, context) to (batch, context, embedding dims)
-    token_embeddings = _forward_embedding_table(embedding_table, X)
+    _, context_length = X.shape
 
-    linear_w_1, linear_b_1 = params[1], params[2]
-    logits = _forward_linear(linear_w_1, linear_b_1, token_embeddings)
+    token_embedding_table = params[0]
+    # shape changes from (batch, context) to (batch, context, embedding dims)
+    token_embeddings = _forward_embedding_table(token_embedding_table, X)
+
+    position_embedding_table = params[1]
+    # shape changes from (context,) to (context, embedding dims)
+    position_embeddings = _forward_embedding_table(
+        position_embedding_table, jnp.arange(context_length)
+    )
+    X = token_embeddings + position_embeddings
+
+    linear_w_1, linear_b_1 = params[2], params[3]
+    logits = _forward_linear(linear_w_1, linear_b_1, X)
 
     return logits
 
@@ -72,7 +81,7 @@ def _step_generate(
     key, i = step_util
 
     logits = batch_forward(params, buffer)
-    # grab the last logits for each sequence of length (context length + generated chars)
+    # grab the last logits for each sequence of length: context length + generated chars
     last_logits = logits[:, i]
 
     # retrieve the next character generated and update each end of sequence in the buffer
