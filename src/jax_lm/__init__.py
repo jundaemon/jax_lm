@@ -8,8 +8,6 @@ _UNIQUE_CHARS = tuple(sorted(set(TEXT)))
 VOCAB_SIZE = len(_UNIQUE_CHARS)
 _STOI = frozendict({char: i for i, char in enumerate(_UNIQUE_CHARS)})
 _ITOS = frozendict({i: char for i, char in enumerate(_UNIQUE_CHARS)})
-BLOCK_SIZE = 8  # context length
-BATCH_SIZE = 32
 
 
 def encode(text: str) -> list[int]:
@@ -27,27 +25,29 @@ def train_valid_split(
     return embeddings[valid_size:], embeddings[:valid_size]
 
 
-def _get_x(data: jax.Array, start: jax.Array) -> jax.Array:
+def _get_x(data: jax.Array, start: jax.Array, context_length: int) -> jax.Array:
     # can't use standard python slice index here since start isn't comptime known
     return jax.lax.dynamic_slice(
-        data, start_indices=(start,), slice_sizes=(BLOCK_SIZE,)
+        data, start_indices=(start,), slice_sizes=(context_length,)
     )
 
 
-def _get_y(data: jax.Array, start: jax.Array) -> jax.Array:
+def _get_y(data: jax.Array, start: jax.Array, context_length: int) -> jax.Array:
     # same here
     return jax.lax.dynamic_slice(
-        data, start_indices=(start + 1,), slice_sizes=(BLOCK_SIZE,)
+        data, start_indices=(start + 1,), slice_sizes=(context_length,)
     )
 
 
-@jax.jit
-def batch_get(data: jax.Array, key: jax.Array) -> tuple[jax.Array, jax.Array]:
+@jax.jit(static_argnames=("batch_size", "context_length"))
+def batch_get(
+    key: jax.Array, data: jax.Array, batch_size: int, context_length: int
+) -> tuple[jax.Array, jax.Array]:
     start = random.randint(
-        key, shape=(BATCH_SIZE,), minval=0, maxval=len(data) - BLOCK_SIZE
+        key, shape=(batch_size,), minval=0, maxval=len(data) - context_length
     )
-    X = jax.vmap(_get_x, in_axes=(None, 0))(data, start)
-    y = jax.vmap(_get_y, in_axes=(None, 0))(data, start)
+    X = jax.vmap(_get_x, in_axes=(None, 0, None))(data, start, context_length)
+    y = jax.vmap(_get_y, in_axes=(None, 0, None))(data, start, context_length)
 
     # X are the training inputs and y are the desired next token in the sequence
     return X, y

@@ -4,21 +4,49 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from jax_lm import BATCH_SIZE, BLOCK_SIZE
 from jax_lm.loss import batch_cross_entropy_loss
 
 
-def init_embedding(n_embeddings: int, embedding_dims: int, key: jax.Array) -> jax.Array:
+def init_embedding_table(
+    key: jax.Array, n_embeddings: int, embedding_dims: int
+) -> jax.Array:
     return random.normal(key, shape=(n_embeddings, embedding_dims))
 
 
-# full forward pass
+def _forward_embedding_table(embedding_table: jax.Array, X: jax.Array) -> jax.Array:
+    return embedding_table[X]
+
+
+def init_linear(
+    key: jax.Array, in_features: int, out_features: int
+) -> tuple[jax.Array, jax.Array]:
+    # bounds for Kaiming uniform distribution in fan in mode
+    w_bound = jnp.sqrt(6 / in_features)
+    # bounds for LeCun uniform distribution
+    b_bound = 1 / jnp.sqrt(in_features)
+
+    w_key, b_key = random.split(key, 2)
+    w = random.uniform(
+        w_key, shape=(out_features, in_features), minval=-w_bound, maxval=w_bound
+    )
+    b = random.uniform(b_key, shape=(out_features,), minval=-b_bound, maxval=b_bound)
+    return w, b
+
+
+def _forward_linear(w: jax.Array, b: jax.Array, X: jax.Array) -> jax.Array:
+    return X @ w.T + b
+
+
+# full forward pass, written only for this architecture thus not portable
 @jax.jit
 def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
-    # since X is 2d, this operation replaces every element in X with its corresponding table lookup
-    # the elements in each table lookup are the logits (raw scores) in terms of being the next token
-    embedding = params[0]
-    logits = embedding[X]
+    embedding_table = params[0]
+    # shape change from (batch, context) to (batch, context, embedding dims)
+    token_embeddings = _forward_embedding_table(embedding_table, X)
+
+    linear_w_1, linear_b_1 = params[1], params[2]
+    logits = _forward_linear(linear_w_1, linear_b_1, token_embeddings)
+
     return logits
 
 
@@ -57,13 +85,15 @@ def _step_generate(
 # max_new_tokens guaranteed to be known at comptime
 @jax.jit(static_argnames=("max_new_tokens",))
 def generate(
-    params: list[jax.Array], X: jax.Array, max_new_tokens: int, key: jax.Array
+    key: jax.Array, params: list[jax.Array], X: jax.Array, max_new_tokens: int
 ) -> jax.Array:
     keys = random.split(key, max_new_tokens)
-    i = jnp.arange(BLOCK_SIZE - 1, BLOCK_SIZE - 1 + max_new_tokens)
 
-    buffer = jnp.zeros((BATCH_SIZE, BLOCK_SIZE + max_new_tokens), dtype=X.dtype)
-    buffer = buffer.at[:, :BLOCK_SIZE].set(X)
+    batch_size, context_length = X.shape
+    i = jnp.arange(context_length - 1, context_length - 1 + max_new_tokens)
+
+    buffer = jnp.zeros((batch_size, context_length + max_new_tokens), dtype=X.dtype)
+    buffer = buffer.at[:, :context_length].set(X)
     final_buffer, _ = jax.lax.scan(
         functools.partial(_step_generate, params), init=buffer, xs=(keys, i)
     )
