@@ -10,7 +10,6 @@ _EPS = 1e-8
 _WEIGHT_DECAY = 1e-2
 
 
-# mes is slang for moment estimates, btw
 def init_mes(params: list[jax.Array]) -> list[jax.Array]:
     return jax.tree.map(jnp.zeros_like, params)
 
@@ -33,7 +32,7 @@ def _calc_bias_correction(
     return me / (1 - beta**epoch_number)
 
 
-# per param adamw update (decoupled weight decay)
+# per param adamw update
 def _update_param(
     param: jax.Array,
     first_bias_corr: jax.Array,
@@ -70,7 +69,6 @@ def batch_update(
         functools.partial(_update_second_me, beta_2=beta_2), second_mes, dLs
     )
 
-    # corrs is slang for corrections, btw
     first_bias_corrs = jax.tree.map(
         functools.partial(
             _calc_bias_correction, beta=beta_1, epoch_number=epoch_number

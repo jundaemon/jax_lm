@@ -54,6 +54,7 @@ def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
     X = token_embeddings + position_embeddings
 
     linear_w_1, linear_b_1 = params[2], params[3]
+    # shape change from (batch, context, embedding dims) to (batch, context, vocab size)
     logits = _forward_linear(linear_w_1, linear_b_1, X)
 
     return logits
