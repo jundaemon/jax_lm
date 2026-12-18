@@ -9,7 +9,7 @@ from jax_lm.passes import (
     generate,
     init_embedding_table,
     init_linear,
-    init_self_attention_head,
+    init_multihead_attention,
 )
 
 SEED = 0
@@ -18,6 +18,7 @@ EPOCHS = 30_000
 BATCH_SIZE = 4
 BLOCK_SIZE = 8
 EMBEDDING_DIMS = 32
+HEADS = 4
 HEAD_SIZE = 32
 
 if __name__ == "__main__":
@@ -30,14 +31,14 @@ if __name__ == "__main__":
     # fmt: off
     token_embedding_table = init_embedding_table(keys[0], VOCAB_SIZE, EMBEDDING_DIMS)
     position_embedding_table = init_embedding_table(keys[1], BLOCK_SIZE, EMBEDDING_DIMS)
-    self_attention_head = init_self_attention_head(keys[2], EMBEDDING_DIMS, HEAD_SIZE)
+    multihead_attention = init_multihead_attention(keys[2], EMBEDDING_DIMS, HEADS, HEAD_SIZE)
     modelling_head = init_linear(keys[3], EMBEDDING_DIMS, VOCAB_SIZE)
     # fmt: on
 
     params = [
         token_embedding_table,
         position_embedding_table,
-        *self_attention_head,
+        *multihead_attention,
         *modelling_head,
     ]
     first_mes = init_mes(params)

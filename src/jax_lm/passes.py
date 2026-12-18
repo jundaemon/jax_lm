@@ -36,7 +36,7 @@ def _forward_linear(X: jax.Array, w: jax.Array, b: int | jax.Array) -> jax.Array
     return X @ w.T + b
 
 
-def init_self_attention_head(
+def _init_self_attention_head(
     key: jax.Array, embedding_dims: int, head_size: int
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     bound = jnp.sqrt(6 / embedding_dims)
@@ -72,7 +72,32 @@ def _forward_self_attention_head(
 
     # aw at this point is of shape (batch_size, block_size, block_size)
     # each row sums to 1 and tells each token how much weight to assign to itself and past tokens
-    return aw @ v  # (batch_size, block_size, head_size)
+    out = aw @ v
+    return out  # (batch_size, block_size, head_size)
+
+
+def init_multihead_attention(
+    key: jax.Array, embedding_dims: int, heads: int, head_size: int
+) -> tuple[jax.Array, ...]:
+    keys = random.split(key, heads)
+    head_size //= heads
+    return tuple(
+        *_init_self_attention_head(key, embedding_dims, head_size) for key in keys
+    )
+
+
+def _forward_multihead_attention(
+    tril: jax.Array, X: jax.Array, kws: jax.Array, qws: jax.Array, vws: jax.Array
+) -> jax.Array:
+    batch_size, block_size, _ = X.shape
+
+    indiv_weighted_avg = jax.vmap(
+        _forward_self_attention_head,
+        in_axes=(None, None, 0, 0, 0),
+        out_axes=2,
+    )(tril, X, kws, qws, vws)
+
+    return indiv_weighted_avg.reshape(batch_size, block_size, -1)
 
 
 # full forward pass, written only for this architecture thus not portable
@@ -89,11 +114,13 @@ def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
 
     residual_stream = token_embeddings + position_embeddings
 
-    kw, qw, vw = params[2], params[3], params[4]
+    kws = jnp.array((params[2], params[5], params[8], params[11]))
+    qws = jnp.array((params[3], params[6], params[9], params[12]))
+    vws = jnp.array((params[4], params[7], params[10], params[13]))
     tril = jnp.tril(jnp.ones((block_size, block_size)))
-    weighted_avg = _forward_self_attention_head(tril, residual_stream, kw, qw, vw)
+    weighted_avg = _forward_multihead_attention(tril, residual_stream, kws, qws, vws)
 
-    modelling_head_w, modelling_head_b = params[5], params[6]
+    modelling_head_w, modelling_head_b = params[14], params[15]
     logits = _forward_linear(weighted_avg, modelling_head_w, modelling_head_b) # (batch_size, head_size, vocab_size)
 
     return logits
