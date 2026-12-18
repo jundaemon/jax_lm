@@ -10,6 +10,7 @@ _EPS = 1e-8
 _WEIGHT_DECAY = 1e-2
 
 
+# mes is slang for moment estimates, btw
 def init_mes(params: list[jax.Array]) -> list[jax.Array]:
     return jax.tree.map(jnp.zeros_like, params)
 
@@ -26,13 +27,14 @@ def _update_second_me(
     return beta_2 * second_me + (1 - beta_2) * dL**2
 
 
-def _calc_bias_correction(
-    me: jax.Array, beta: float, epoch_number: jax.Array
+# corr is slang for correction, btw
+def _calc_bias_corr(
+    me: jax.Array, beta: float, epoch_number: int | jax.Array
 ) -> jax.Array:
     return me / (1 - beta**epoch_number)
 
 
-# per param adamw update
+# per param update
 def _update_param(
     param: jax.Array,
     first_bias_corr: jax.Array,
@@ -53,7 +55,7 @@ def batch_update(
     dLs: list[jax.Array],
     first_mes: list[jax.Array],
     second_mes: list[jax.Array],
-    epoch_number: jax.Array,
+    epoch_number: int | jax.Array,
     lr: float = _LR,
     beta_1: float = _BETA_1,
     beta_2: float = _BETA_2,
@@ -70,15 +72,11 @@ def batch_update(
     )
 
     first_bias_corrs = jax.tree.map(
-        functools.partial(
-            _calc_bias_correction, beta=beta_1, epoch_number=epoch_number
-        ),
+        functools.partial(_calc_bias_corr, beta=beta_1, epoch_number=epoch_number),
         updated_first_mes,
     )
     second_bias_corrs = jax.tree.map(
-        functools.partial(
-            _calc_bias_correction, beta=beta_2, epoch_number=epoch_number
-        ),
+        functools.partial(_calc_bias_corr, beta=beta_2, epoch_number=epoch_number),
         updated_second_mes,
     )
 

@@ -1,5 +1,3 @@
-import functools
-
 import jax
 import jax.numpy as jnp
 from jax import random
@@ -24,88 +22,117 @@ def init_linear(
     w_bound = jnp.sqrt(6 / in_features)
     # bounds for LeCun uniform distribution
     b_bound = 1 / jnp.sqrt(in_features)
-
     w_key, b_key = random.split(key, 2)
+
     w = random.uniform(
         w_key, shape=(out_features, in_features), minval=-w_bound, maxval=w_bound
     )
     b = random.uniform(b_key, shape=(out_features,), minval=-b_bound, maxval=b_bound)
+
     return w, b
 
 
-def _forward_linear(w: jax.Array, b: jax.Array, X: jax.Array) -> jax.Array:
+def _forward_linear(X: jax.Array, w: jax.Array, b: int | jax.Array) -> jax.Array:
     return X @ w.T + b
 
 
+def init_self_attention_head(
+    key: jax.Array, embedding_dims: int, head_size: int
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    bound = jnp.sqrt(6 / embedding_dims)
+    kw_key, qw_key, vw_key = random.split(key, 3)
+
+    kw = random.uniform(
+        kw_key, shape=(head_size, embedding_dims), minval=-bound, maxval=bound
+    )
+    qw = random.uniform(
+        qw_key, shape=(head_size, embedding_dims), minval=-bound, maxval=bound
+    )
+    vw = random.uniform(
+        vw_key, shape=(head_size, embedding_dims), minval=-bound, maxval=bound
+    )
+
+    return kw, qw, vw
+
+
+def _forward_self_attention_head(
+    tril: jax.Array, X: jax.Array, kw: jax.Array, qw: jax.Array, vw: jax.Array
+) -> jax.Array:
+    # represents what each token contains
+    k = _forward_linear(X, kw, 0)
+    # represents what each token is looking for in other tokens
+    q = _forward_linear(X, qw, 0)
+    # the information each token conveys if another pays attention to it
+    v = _forward_linear(X, vw, 0)
+
+    _, block_size, head_size = k.shape
+    aw = q @ k.mT / jnp.sqrt(head_size)
+    aw = jnp.where(tril[:block_size, :block_size] == 0, -jnp.inf, aw)
+    aw = jax.nn.softmax(aw, axis=-1)
+
+    # aw at this point is of shape (batch_size, block_size, block_size)
+    # each row sums to 1 and tells each token how much weight to assign to itself and past tokens
+    return aw @ v  # (batch_size, block_size, head_size)
+
+
 # full forward pass, written only for this architecture thus not portable
+# fmt: off
 @jax.jit
 def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
-    _, context_length = X.shape
+    _, block_size = X.shape
 
     token_embedding_table = params[0]
-    # shape changes from (batch, context) to (batch, context, embedding dims)
-    token_embeddings = _forward_embedding_table(token_embedding_table, X)
+    token_embeddings = _forward_embedding_table(token_embedding_table, X) # (batch_size, block_size, embedding_dims)
 
     position_embedding_table = params[1]
-    # shape changes from (context,) to (context, embedding dims)
-    position_embeddings = _forward_embedding_table(
-        position_embedding_table, jnp.arange(context_length)
-    )
-    X = token_embeddings + position_embeddings
+    position_embeddings = _forward_embedding_table(position_embedding_table, jnp.arange(block_size)) # (batch_size, block_size, embedding_dims)
 
-    linear_w_1, linear_b_1 = params[2], params[3]
-    # shape change from (batch, context, embedding dims) to (batch, context, vocab size)
-    logits = _forward_linear(linear_w_1, linear_b_1, X)
+    residual_stream = token_embeddings + position_embeddings
+
+    kw, qw, vw = params[2], params[3], params[4]
+    tril = jnp.tril(jnp.ones((block_size, block_size)))
+    weighted_avg = _forward_self_attention_head(tril, residual_stream, kw, qw, vw)
+
+    modelling_head_w, modelling_head_b = params[5], params[6]
+    logits = _forward_linear(weighted_avg, modelling_head_w, modelling_head_b) # (batch_size, head_size, vocab_size)
 
     return logits
+# fmt: on
 
 
-# full forward pass and loss calculation
-def _batch_forward_and_loss(
+# batched forward pass and loss calculation
+def batch_forward_and_loss(
     params: list[jax.Array], X: jax.Array, y: jax.Array
 ) -> jax.Array:
     logits = batch_forward(params, X)
     return batch_cross_entropy_loss(logits, y)
 
 
+# batched forward pass, loss calculation and backward pass
 @jax.jit
 def batch_backward(
     params: list[jax.Array], X: jax.Array, y: jax.Array
 ) -> tuple[jax.Array, list[jax.Array]]:
-    loss, dLs = jax.value_and_grad(_batch_forward_and_loss)(params, X, y)
+    loss, dLs = jax.value_and_grad(batch_forward_and_loss)(params, X, y)
     return loss, dLs
 
 
-def _step_generate(
-    params: list[jax.Array], buffer: jax.Array, step_util: tuple[jax.Array, jax.Array]
-) -> tuple[jax.Array, None]:
-    key, i = step_util
-
-    logits = batch_forward(params, buffer)
-    # grab the last logits for each sequence of length: context length + generated chars
-    last_logits = logits[:, i]
-
-    # retrieve the next character generated and update each end of sequence in the buffer
-    next_chars = random.categorical(key, logits=last_logits, axis=-1)
-    updated_buffer = buffer.at[:, i + 1].set(next_chars)
-
-    return updated_buffer, None
-
-
-# max_new_tokens guaranteed to be known at comptime
-@jax.jit(static_argnames=("max_new_tokens",))
 def generate(
-    key: jax.Array, params: list[jax.Array], X: jax.Array, max_new_tokens: int
+    key: jax.Array,
+    params: list[jax.Array],
+    start: jax.Array,
+    block_size: int,
+    max_new_tokens: int,
 ) -> jax.Array:
     keys = random.split(key, max_new_tokens)
+    generation = start
 
-    batch_size, context_length = X.shape
-    i = jnp.arange(context_length - 1, context_length - 1 + max_new_tokens)
+    for i in range(max_new_tokens):
+        cropped_generation = generation[:, -block_size:]
+        logits = batch_forward(params, cropped_generation)
+        last_logits = logits[:, -1, :]
 
-    buffer = jnp.zeros((batch_size, context_length + max_new_tokens), dtype=X.dtype)
-    buffer = buffer.at[:, :context_length].set(X)
-    final_buffer, _ = jax.lax.scan(
-        functools.partial(_step_generate, params), init=buffer, xs=(keys, i)
-    )
+        next_chars = random.categorical(keys[i], logits=last_logits, axis=-1)
+        generation = jnp.concat((generation, next_chars[:, None]), axis=1)
 
-    return final_buffer
+    return generation

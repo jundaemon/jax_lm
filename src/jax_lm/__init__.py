@@ -25,29 +25,29 @@ def train_valid_split(
     return embeddings[valid_size:], embeddings[:valid_size]
 
 
-def _get_x(data: jax.Array, start: jax.Array, context_length: int) -> jax.Array:
+def _get_x(data: jax.Array, start: jax.Array, block_size: int) -> jax.Array:
     # can't use standard python slice index here since start isn't comptime known
     return jax.lax.dynamic_slice(
-        data, start_indices=(start,), slice_sizes=(context_length,)
+        data, start_indices=(start,), slice_sizes=(block_size,)
     )
 
 
-def _get_y(data: jax.Array, start: jax.Array, context_length: int) -> jax.Array:
+def _get_y(data: jax.Array, start: jax.Array, block_size: int) -> jax.Array:
     # same here
     return jax.lax.dynamic_slice(
-        data, start_indices=(start + 1,), slice_sizes=(context_length,)
+        data, start_indices=(start + 1,), slice_sizes=(block_size,)
     )
 
 
-@jax.jit(static_argnames=("batch_size", "context_length"))
+@jax.jit(static_argnames=("batch_size", "block_size"))
 def batch_get(
-    key: jax.Array, data: jax.Array, batch_size: int, context_length: int
+    key: jax.Array, data: jax.Array, batch_size: int, block_size: int
 ) -> tuple[jax.Array, jax.Array]:
     start = random.randint(
-        key, shape=(batch_size,), minval=0, maxval=len(data) - context_length
+        key, shape=(batch_size,), minval=0, maxval=len(data) - block_size
     )
-    X = jax.vmap(_get_x, in_axes=(None, 0, None))(data, start, context_length)
-    y = jax.vmap(_get_y, in_axes=(None, 0, None))(data, start, context_length)
+    X = jax.vmap(_get_x, in_axes=(None, 0, None))(data, start, block_size)
+    y = jax.vmap(_get_y, in_axes=(None, 0, None))(data, start, block_size)
 
     # X are the training inputs and y are the desired next token in the sequence
     return X, y
