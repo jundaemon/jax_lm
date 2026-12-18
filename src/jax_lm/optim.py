@@ -11,7 +11,7 @@ _WEIGHT_DECAY = 1e-2
 
 
 # mes is slang for moment estimates, btw
-def init_mes(params: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
+def init_mes[T](params: T) -> T:
     return jax.tree.map(jnp.zeros_like, params)
 
 
@@ -50,18 +50,18 @@ def _update_param(
 
 # adamw optimizer
 @jax.jit
-def batch_update(
-    params: tuple[jax.Array, ...],
-    dLs: tuple[jax.Array, ...],
-    first_mes: tuple[jax.Array, ...],
-    second_mes: tuple[jax.Array, ...],
+def batch_update[T](
+    params: T,
+    dLs: T,
+    first_mes: T,
+    second_mes: T,
     epoch_number: int | jax.Array,
     lr: float = _LR,
     beta_1: float = _BETA_1,
     beta_2: float = _BETA_2,
     eps: float = _EPS,
     weight_decay: float = _WEIGHT_DECAY,
-) -> tuple[tuple[jax.Array], tuple[jax.Array], tuple[jax.Array]]:
+) -> tuple[T, T, T]:
     # analagous to momentum, helping the model accelerate down consistent updates and escape shallow minima
     updated_first_mes = jax.tree.map(
         functools.partial(_update_first_me, beta_1=beta_1), first_mes, dLs

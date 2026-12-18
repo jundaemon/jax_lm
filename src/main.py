@@ -9,7 +9,7 @@ from jax_lm.passes import (
     generate,
     init_embedding_table,
     init_linear,
-    init_multihead_attention,
+    init_transformer_block,
 )
 
 SEED = 0
@@ -19,34 +19,43 @@ BATCH_SIZE = 4
 BLOCK_SIZE = 8
 EMBEDDING_DIMS = 32
 HEADS = 4
-HEAD_SIZE = 32
 
 if __name__ == "__main__":
     embeddings = encode(TEXT)
     embeddings_arr = jnp.array(embeddings)
     train, valid = train_valid_split(embeddings_arr, VALID_RATIO)
 
-    keys = random.split(random.PRNGKey(SEED), num=7)
+    (
+        token_embedding_key,
+        position_embedding_key,
+        block_key,
+        modelling_head_key,
+        epoch_key,
+        generation_key,
+    ) = random.split(random.PRNGKey(SEED), num=6)
 
-    # fmt: off
-    token_embedding_table = init_embedding_table(keys[0], VOCAB_SIZE, EMBEDDING_DIMS)
-    position_embedding_table = init_embedding_table(keys[1], BLOCK_SIZE, EMBEDDING_DIMS)
-    multihead_attention = init_multihead_attention(keys[2], EMBEDDING_DIMS, HEADS, HEAD_SIZE)
-    ffnn = init_linear(keys[3], HEAD_SIZE, EMBEDDING_DIMS) # there will be a relu after this
-    modelling_head = init_linear(keys[4], EMBEDDING_DIMS, VOCAB_SIZE)
-    # fmt: on
-
-    params = (
-        token_embedding_table,
-        position_embedding_table,
-        *multihead_attention,
-        *ffnn,
-        *modelling_head,
+    params = frozendict(
+        {
+            "token_embedding_table": init_embedding_table(
+                token_embedding_key, VOCAB_SIZE, EMBEDDING_DIMS
+            ),
+            "position_embedding_table": init_embedding_table(
+                position_embedding_key, BLOCK_SIZE, EMBEDDING_DIMS
+            ),
+            "transformer_blocks": tuple(
+                init_transformer_block(key, EMBEDDING_DIMS, HEADS)
+                for key in random.split(block_key, 3)
+            ),
+            "modelling_head": init_linear(
+                modelling_head_key, EMBEDDING_DIMS, VOCAB_SIZE
+            ),
+        }
     )
+
     first_mes = init_mes(params)
     second_mes = init_mes(params)
 
-    epoch_keys = random.split(keys[5], EPOCHS)
+    epoch_keys = random.split(epoch_key, EPOCHS)
     for epoch in range(EPOCHS):
         train_key, valid_key = random.split(epoch_keys[epoch], 2)
 
@@ -62,6 +71,6 @@ if __name__ == "__main__":
         print(f"train loss: {train_loss}, valid loss: {valid_loss}")
 
     generation = generate(
-        keys[6], params, jnp.zeros((1, 1), dtype=train.dtype), BLOCK_SIZE, 500
+        generation_key, params, jnp.zeros((1, 1), dtype=train.dtype), BLOCK_SIZE, 500
     )
     print(decode(generation[0].tolist()))
