@@ -77,17 +77,27 @@ def _forward_self_attention_head(
 
 def _init_multihead_attention(
     key: jax.Array, embedding_dims: int, heads: int
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    keys = random.split(key, heads)
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    head_key, projection_key = random.split(key, 2)
+    head_keys = random.split(head_key, heads)
     head_size = embedding_dims // heads
 
-    return jax.vmap(_init_self_attention_head, in_axes=(0, None, None))(
-        keys, embedding_dims, head_size
+    ah_params = jax.vmap(_init_self_attention_head, in_axes=(0, None, None))(
+        head_keys, embedding_dims, head_size
     )
+    proj_params = init_linear(projection_key, embedding_dims, embedding_dims)
+
+    return (*ah_params, *proj_params)
 
 
 def _forward_multihead_attention(
-    tril: jax.Array, X: jax.Array, kws: jax.Array, qws: jax.Array, vws: jax.Array
+    tril: jax.Array,
+    X: jax.Array,
+    kws: jax.Array,
+    qws: jax.Array,
+    vws: jax.Array,
+    proj_w: jax.Array,
+    proj_b: jax.Array,
 ) -> jax.Array:
     batch_size, block_size, _ = X.shape
 
@@ -96,37 +106,64 @@ def _forward_multihead_attention(
         in_axes=(None, None, 0, 0, 0),
         out_axes=2,
     )(tril, X, kws, qws, vws)
+    weighted_avg = weighted_avg.reshape(batch_size, block_size, -1)
 
-    return weighted_avg.reshape(batch_size, block_size, -1)
+    return _forward_linear(weighted_avg, proj_w, proj_b)
 
 
 def init_transformer_block(
     key: jax.Array, embedding_dims: int, heads: int
-) -> tuple[jax.Array, ...]:
-    mha_key, ffnn_key = random.split(key, 2)
+) -> tuple[
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    mha_key, layer_1_key, layer_2_key = random.split(key, 3)
     mha_params = _init_multihead_attention(mha_key, embedding_dims, heads)
-    ffnn_params = init_linear(ffnn_key, embedding_dims, embedding_dims)
+    layer_1_params = init_linear(layer_1_key, embedding_dims, 4 * embedding_dims)
+    layer_2_params = init_linear(layer_2_key, 4 * embedding_dims, embedding_dims)
 
-    return (*mha_params, *ffnn_params)
+    return (*mha_params, *layer_1_params, *layer_2_params)
 
 
 def _forward_transformer_block(
     tril: jax.Array,
     X: jax.Array,
-    params: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
+    params: tuple[
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+        jax.Array,
+    ],
 ) -> jax.Array:
-    kws, qws, vws, ffnn_w, ffnn_b = params
+    kws, qws, vws, proj_w, proj_b, layer_1_w, layer_1_b, layer_2_w, layer_2_b = params
 
-    weighted_avg = _forward_multihead_attention(
-        tril, X, kws, qws, vws
+    residual_stream = X + _forward_multihead_attention(
+        tril, X, kws, qws, vws, proj_w, proj_b
     )  # (batch_size, block_size, embedding_dims)
 
     ffnn_out = _forward_linear(
-        weighted_avg, ffnn_w, ffnn_b
-    )  # (batch_size, block_size, embedding_dims)
+        residual_stream, layer_1_w, layer_1_b
+    )  # (batch_size, block_size, 4 * embedding_dims)
     ffnn_out = jax.nn.relu(ffnn_out)
 
-    return ffnn_out
+    ffnn_out = _forward_linear(
+        ffnn_out, layer_2_w, layer_2_b
+    )  # (batch_size, block_size, embedding_dims)
+
+    # forking off in each operation creates the residual connection
+    return residual_stream + ffnn_out
 
 
 # full forward pass, written only for this architecture thus not portable
@@ -144,16 +181,16 @@ def batch_forward(params: frozendict, X: jax.Array) -> jax.Array:
         position_embedding_table, jnp.arange(block_size)
     )  # (batch_size, block_size, embedding_dims)
 
-    X = token_embeddings + position_embeddings
+    residual_stream = token_embeddings + position_embeddings
     tril = jnp.tril(jnp.ones((block_size, block_size)))
 
     block_params = params["transformer_blocks"]
     for block_param in block_params:
-        X = _forward_transformer_block(tril, X, block_param)
+        residual_stream = _forward_transformer_block(tril, residual_stream, block_param)
 
     modelling_head_w, modelling_head_b = params["modelling_head"]
     logits = _forward_linear(
-        X, modelling_head_w, modelling_head_b
+        residual_stream, modelling_head_w, modelling_head_b
     )  # (batch_size, embedding_dims, vocab_size)
 
     return logits
@@ -162,15 +199,15 @@ def batch_forward(params: frozendict, X: jax.Array) -> jax.Array:
 # batched forward pass and loss calculation
 def batch_forward_and_loss(params: frozendict, X: jax.Array, y: jax.Array) -> jax.Array:
     logits = batch_forward(params, X)
+
     return batch_cross_entropy_loss(logits, y)
 
 
 # batched forward pass, loss calculation and backward pass
 @jax.jit
-def batch_backward(
-    params: frozendict, X: jax.Array, y: jax.Array
-) -> tuple[jax.Array, tuple[jax.Array, ...]]:
+def batch_backward[T](params: T, X: jax.Array, y: jax.Array) -> tuple[jax.Array, T]:
     loss, dLs = jax.value_and_grad(batch_forward_and_loss)(params, X, y)
+
     return loss, dLs
 
 
