@@ -103,7 +103,7 @@ def _forward_multihead_attention(
 # full forward pass, written only for this architecture thus not portable
 # fmt: off
 @jax.jit
-def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
+def batch_forward(params: tuple[jax.Array, ...], X: jax.Array) -> jax.Array:
     _, block_size = X.shape
 
     token_embedding_table = params[0]
@@ -118,10 +118,14 @@ def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
     qws = jnp.array((params[3], params[6], params[9], params[12]))
     vws = jnp.array((params[4], params[7], params[10], params[13]))
     tril = jnp.tril(jnp.ones((block_size, block_size)))
-    weighted_avg = _forward_multihead_attention(tril, residual_stream, kws, qws, vws)
+    weighted_avg = _forward_multihead_attention(tril, residual_stream, kws, qws, vws) # (batch_size, block_size, head_size)
 
-    modelling_head_w, modelling_head_b = params[14], params[15]
-    logits = _forward_linear(weighted_avg, modelling_head_w, modelling_head_b) # (batch_size, head_size, vocab_size)
+    ffnn_w, ffnn_b = params[14], params[15]
+    ffnn_out = _forward_linear(weighted_avg, ffnn_w, ffnn_b) # (batch_size, block_size, embedding_dims)
+    ffnn_out = jax.nn.relu(ffnn_out)
+
+    modelling_head_w, modelling_head_b = params[16], params[17]
+    logits = _forward_linear(ffnn_out, modelling_head_w, modelling_head_b) # (batch_size, embedding_dims, vocab_size)
 
     return logits
 # fmt: on
@@ -129,7 +133,7 @@ def batch_forward(params: list[jax.Array], X: jax.Array) -> jax.Array:
 
 # batched forward pass and loss calculation
 def batch_forward_and_loss(
-    params: list[jax.Array], X: jax.Array, y: jax.Array
+    params: tuple[jax.Array, ...], X: jax.Array, y: jax.Array
 ) -> jax.Array:
     logits = batch_forward(params, X)
     return batch_cross_entropy_loss(logits, y)
@@ -138,15 +142,15 @@ def batch_forward_and_loss(
 # batched forward pass, loss calculation and backward pass
 @jax.jit
 def batch_backward(
-    params: list[jax.Array], X: jax.Array, y: jax.Array
-) -> tuple[jax.Array, list[jax.Array]]:
+    params: tuple[jax.Array, ...], X: jax.Array, y: jax.Array
+) -> tuple[jax.Array, tuple[jax.Array, ...]]:
     loss, dLs = jax.value_and_grad(batch_forward_and_loss)(params, X, y)
     return loss, dLs
 
 
 def generate(
     key: jax.Array,
-    params: list[jax.Array],
+    params: tuple[jax.Array, ...],
     start: jax.Array,
     block_size: int,
     max_new_tokens: int,
