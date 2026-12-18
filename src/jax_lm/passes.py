@@ -77,7 +77,7 @@ def _forward_self_attention_head(
 
 def _init_multihead_attention(
     key: jax.Array, embedding_dims: int, heads: int
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, ...]:
     head_key, projection_key = random.split(key, 2)
     head_keys = random.split(head_key, heads)
     head_size = embedding_dims // heads
@@ -113,17 +113,7 @@ def _forward_multihead_attention(
 
 def init_transformer_block(
     key: jax.Array, embedding_dims: int, heads: int
-) -> tuple[
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-]:
+) -> tuple[jax.Array, ...]:
     mha_key, layer_1_key, layer_2_key = random.split(key, 3)
     mha_params = _init_multihead_attention(mha_key, embedding_dims, heads)
     layer_1_params = init_linear(layer_1_key, embedding_dims, 4 * embedding_dims)
@@ -133,19 +123,7 @@ def init_transformer_block(
 
 
 def _forward_transformer_block(
-    tril: jax.Array,
-    X: jax.Array,
-    params: tuple[
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-        jax.Array,
-    ],
+    tril: jax.Array, X: jax.Array, params: tuple[jax.Array, ...]
 ) -> jax.Array:
     kws, qws, vws, proj_w, proj_b, layer_1_w, layer_1_b, layer_2_w, layer_2_b = params
 
