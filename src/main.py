@@ -2,10 +2,10 @@ import jax.numpy as jnp
 from jax import random
 
 from jax_lm import TEXT, VOCAB_SIZE, batch_get, decode, encode, train_valid_split
-from jax_lm.optim import batch_update, init_mes
+from jax_lm.optim import init_moment_estimates, update_params
 from jax_lm.passes import (
-    batch_backward,
-    batch_forward_and_loss,
+    batch_forward_loss,
+    batch_forward_loss_backward,
     generate,
     init_embedding_table,
     init_linear,
@@ -34,39 +34,36 @@ if __name__ == "__main__":
         generation_key,
     ) = random.split(random.PRNGKey(SEED), num=6)
 
-    params = frozendict(
-        {
-            "token_embedding_table": init_embedding_table(
-                token_embedding_key, VOCAB_SIZE, EMBEDDING_DIMS
-            ),
-            "position_embedding_table": init_embedding_table(
-                position_embedding_key, BLOCK_SIZE, EMBEDDING_DIMS
-            ),
-            "transformer_blocks": tuple(
-                init_transformer_block(key, EMBEDDING_DIMS, HEADS)
-                for key in random.split(block_key, 3)
-            ),
-            "modelling_head": init_linear(
-                modelling_head_key, EMBEDDING_DIMS, VOCAB_SIZE
-            ),
-        }
-    )
+    params = {
+        "token_embedding_table": init_embedding_table(
+            token_embedding_key, VOCAB_SIZE, EMBEDDING_DIMS
+        ),
+        "position_embedding_table": init_embedding_table(
+            position_embedding_key, BLOCK_SIZE, EMBEDDING_DIMS
+        ),
+        "transformer_blocks": tuple(
+            init_transformer_block(key, EMBEDDING_DIMS, HEADS)
+            for key in random.split(block_key, 3)
+        ),
+        "modelling_head": init_linear(modelling_head_key, EMBEDDING_DIMS, VOCAB_SIZE),
+    }
 
-    first_mes = init_mes(params)
-    second_mes = init_mes(params)
+    first_moment_estimates = init_moment_estimates(params)
+    second_moment_estimates = init_moment_estimates(params)
 
     epoch_keys = random.split(epoch_key, EPOCHS)
     for epoch in range(EPOCHS):
         train_key, valid_key = random.split(epoch_keys[epoch], 2)
 
         train_X, train_y = batch_get(train_key, train, BATCH_SIZE, BLOCK_SIZE)
-        train_loss, dLs = batch_backward(params, train_X, train_y)
-        params, first_mes, second_mes = batch_update(
-            params, dLs, first_mes, second_mes, epoch + 1
+        train_loss, dLs = batch_forward_loss_backward(params, train_X, train_y)
+
+        params, first_moment_estimates, second_moment_estimates = update_params(
+            params, dLs, first_moment_estimates, second_moment_estimates, epoch + 1
         )
 
         valid_X, valid_y = batch_get(valid_key, valid, BATCH_SIZE, BLOCK_SIZE)
-        valid_loss = batch_forward_and_loss(params, valid_X, valid_y)
+        valid_loss = batch_forward_loss(params, valid_X, valid_y)
 
         print(f"train loss: {train_loss}, valid loss: {valid_loss}")
 
