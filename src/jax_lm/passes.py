@@ -5,7 +5,7 @@ from jax import random
 from jax_lm.loss import batch_cross_entropy_loss
 
 _EPS = 1e-5
-_P = 0.2
+_P = 0.4
 
 
 def init_embedding_table(
@@ -308,7 +308,6 @@ def batch_forward_loss_backward[T](
     return loss, dLs
 
 
-@jax.jit
 def generate(
     params: dict,
     start: jax.Array,
