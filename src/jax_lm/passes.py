@@ -5,10 +5,11 @@ from jax import random
 from jax_lm.loss import batch_cross_entropy_loss
 
 _EPS = 1e-5
+_P = 0.2
 
 
 def init_embedding_table(
-    key: jax.Array, embedding_dims: int, n_embeddings: int
+    embedding_dims: int, n_embeddings: int, key: jax.Array
 ) -> jax.Array:
     embedding_table = random.normal(key, shape=(embedding_dims, n_embeddings))
     return embedding_table
@@ -19,8 +20,20 @@ def _forward_embedding_table(embedding_table: jax.Array, X: jax.Array) -> jax.Ar
     return embeddings
 
 
+def _forward_dropout(
+    X: jax.Array, p: float = _P, key: jax.Array | None = None
+) -> jax.Array:
+    if key is None or p == 0:
+        return X
+
+    mask = random.bernoulli(key, p=1 - p, shape=X.shape)
+    out = jnp.where(mask, X / (1 - p), 0)
+
+    return out
+
+
 def init_linear(
-    key: jax.Array, in_features: int, out_features: int
+    in_features: int, out_features: int, key: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
     # bounds for Kaiming uniform distribution in fan in mode
     W_bound = jnp.sqrt(6 / in_features)
@@ -42,7 +55,7 @@ def _forward_linear(X: jax.Array, W: jax.Array, b: int | jax.Array) -> jax.Array
 
 
 def _init_self_attention_head(
-    key: jax.Array, n_embeddings: int, head_size: int
+    n_embeddings: int, head_size: int, key: jax.Array
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     bound = jnp.sqrt(6 / n_embeddings)
     KW_key, QW_key, VW_key = random.split(key, 3)
@@ -61,7 +74,13 @@ def _init_self_attention_head(
 
 
 def _forward_self_attention_head(
-    tril: jax.Array, X: jax.Array, KW: jax.Array, QW: jax.Array, VW: jax.Array
+    tril: jax.Array,
+    X: jax.Array,
+    KW: jax.Array,
+    QW: jax.Array,
+    VW: jax.Array,
+    p: float = _P,
+    key: jax.Array | None = None,
 ) -> jax.Array:
     # represents what each token contains
     K = _forward_linear(X, KW, 0)
@@ -74,25 +93,26 @@ def _forward_self_attention_head(
     AW = Q @ K.mT / jnp.sqrt(head_size)
     AW = jnp.where(tril[:block_size, :block_size] == 0, -jnp.inf, AW)
     AW = jax.nn.softmax(AW, axis=-1)
+    AW = _forward_dropout(AW, p, key)
 
     # AW at this point is of shape (batch_size, block_size, block_size)
     # each row sums to 1 and tells each token how much weight to assign to itself and past tokens
-    A = AW @ V  # (batch_size, block_size, n_embeddings)
+    A = AW @ V  # (batch_size, block_size, head_size)
 
     return A
 
 
 def _init_multihead_attention(
-    key: jax.Array, n_embeddings: int, heads: int
+    n_embeddings: int, heads: int, key: jax.Array
 ) -> tuple[jax.Array, ...]:
     head_key, projection_key = random.split(key, 2)
     head_keys = random.split(head_key, heads)
     head_size = n_embeddings // heads
 
     attention_head_params = jax.vmap(
-        _init_self_attention_head, in_axes=(0, None, None)
-    )(head_keys, n_embeddings, head_size)
-    projection_params = init_linear(projection_key, n_embeddings, n_embeddings)
+        _init_self_attention_head, in_axes=(None, None, 0)
+    )(n_embeddings, head_size, head_keys)
+    projection_params = init_linear(n_embeddings, n_embeddings, projection_key)
 
     return (*attention_head_params, *projection_params)
 
@@ -105,17 +125,27 @@ def _forward_multihead_attention(
     VWs: jax.Array,
     projection_W: jax.Array,
     projection_b: jax.Array,
+    p: float = _P,
+    key: jax.Array | None = None,
 ) -> jax.Array:
     batch_size, block_size, _ = X.shape
+    n_heads, _, _ = KWs.shape
+
+    if key is not None:
+        self_attention_dropout_key, final_dropout_key = random.split(key, 2)
+        self_attention_dropout_keys = random.split(self_attention_dropout_key, n_heads)
+    else:
+        self_attention_dropout_keys, final_dropout_key = None, None
 
     As = jax.vmap(
         _forward_self_attention_head,
-        in_axes=(None, None, 0, 0, 0),
+        in_axes=(None, None, 0, 0, 0, None, 0),
         out_axes=2,
-    )(tril, X, KWs, QWs, VWs)
+    )(tril, X, KWs, QWs, VWs, p, self_attention_dropout_keys)
     As = As.reshape(batch_size, block_size, -1)
 
     projection_out = _forward_linear(As, projection_W, projection_b)
+    projection_out = _forward_dropout(projection_out, p, final_dropout_key)
 
     return projection_out
 
@@ -138,15 +168,15 @@ def _forward_layer_norm(
 
 
 def init_transformer_block(
-    key: jax.Array, n_embeddings: int, heads: int
+    n_embeddings: int, heads: int, key: jax.Array
 ) -> tuple[jax.Array, ...]:
     multihead_attention_key, layer_1_key, layer_2_key = random.split(key, 3)
 
     multihead_attention_params = _init_multihead_attention(
-        multihead_attention_key, n_embeddings, heads
+        n_embeddings, heads, multihead_attention_key
     )
-    layer_1_params = init_linear(layer_1_key, n_embeddings, 4 * n_embeddings)
-    layer_2_params = init_linear(layer_2_key, 4 * n_embeddings, n_embeddings)
+    layer_1_params = init_linear(n_embeddings, 4 * n_embeddings, layer_1_key)
+    layer_2_params = init_linear(4 * n_embeddings, n_embeddings, layer_2_key)
     layer_norm_1_params = init_layer_norm(n_embeddings)
     layer_norm_2_params = init_layer_norm(n_embeddings)
 
@@ -159,8 +189,14 @@ def init_transformer_block(
     )
 
 
+# fmt: off
 def _forward_transformer_block(
-    tril: jax.Array, X: jax.Array, params: tuple[jax.Array, ...], eps: float = _EPS
+    tril: jax.Array,
+    X: jax.Array,
+    params: tuple[jax.Array, ...],
+    eps: float = _EPS,
+    p: float = _P,
+    key: jax.Array | None = None,
 ) -> jax.Array:
     (
         KWs,
@@ -178,13 +214,17 @@ def _forward_transformer_block(
         layer_norm_2_beta,
     ) = params
 
+    multihead_attention_dropout_key, final_dropout_key = (
+        random.split(key, 2) if key is not None else (None, None)
+    )
+
     residual_stream = X
     prenorm_1 = _forward_layer_norm(
         residual_stream, layer_norm_1_gamma, layer_norm_1_beta, eps
     )  # (batch_size, block_size, n_embeddings)
 
     residual_stream = residual_stream + _forward_multihead_attention(
-        tril, prenorm_1, KWs, QWs, VWs, projection_W, projection_b
+        tril, prenorm_1, KWs, QWs, VWs, projection_W, projection_b, p, multihead_attention_dropout_key
     )  # (batch_size, block_size, n_embeddings)
 
     prenorm_2 = _forward_layer_norm(
@@ -198,16 +238,20 @@ def _forward_transformer_block(
     ffnn_out = _forward_linear(
         ffnn_out, layer_2_W, layer_2_b
     )  # (batch_size, block_size, n_embeddings)
+    ffnn_out = _forward_dropout(ffnn_out, p, final_dropout_key)
 
     # forking off in each operation creates the residual connection
     residual_stream += ffnn_out
 
     return residual_stream
+# fmt: on
 
 
 # full forward pass, written only for this architecture thus not portable
 @jax.jit
-def batch_forward(params: dict, X: jax.Array) -> jax.Array:
+def batch_forward(
+    params: dict, X: jax.Array, key: jax.Array | None = None
+) -> jax.Array:
     _, block_size = X.shape
 
     token_embedding_table = params["token_embedding_table"]
@@ -222,11 +266,15 @@ def batch_forward(params: dict, X: jax.Array) -> jax.Array:
 
     residual_stream = token_embeddings + position_embeddings
 
-    tril = jnp.tril(jnp.ones((block_size, block_size)))
     all_block_params = params["transformer_blocks"]
-    for block_params in all_block_params:
+    dropout_keys = random.split(key, len(all_block_params)) if key is not None else None
+    tril = jnp.tril(jnp.ones((block_size, block_size)))
+    for i, block_params in enumerate(all_block_params):
         residual_stream = _forward_transformer_block(
-            tril, residual_stream, block_params
+            tril,
+            residual_stream,
+            block_params,
+            key=dropout_keys[i] if dropout_keys is not None else None,
         )
 
     final_layer_norm_gamma, final_layer_norm_beta = params["final_layer_norm"]
@@ -243,8 +291,11 @@ def batch_forward(params: dict, X: jax.Array) -> jax.Array:
 
 
 # batched forward pass and loss calculation
-def batch_forward_loss(params: dict, X: jax.Array, y: jax.Array) -> jax.Array:
-    logits = batch_forward(params, X)
+@jax.jit
+def batch_forward_loss(
+    params: dict, X: jax.Array, y: jax.Array, key: jax.Array | None = None
+) -> jax.Array:
+    logits = batch_forward(params, X, key)
     loss = batch_cross_entropy_loss(logits, y)
     return loss
 
@@ -252,18 +303,18 @@ def batch_forward_loss(params: dict, X: jax.Array, y: jax.Array) -> jax.Array:
 # batched forward pass, loss calculation and backward pass
 @jax.jit
 def batch_forward_loss_backward[T](
-    params: T, X: jax.Array, y: jax.Array
+    params: T, X: jax.Array, y: jax.Array, key: jax.Array | None = None
 ) -> tuple[jax.Array, T]:
-    loss, dLs = jax.value_and_grad(batch_forward_loss)(params, X, y)
+    loss, dLs = jax.value_and_grad(batch_forward_loss)(params, X, y, key)
     return loss, dLs
 
 
 def generate(
-    key: jax.Array,
     params: dict,
     start: jax.Array,
     block_size: int,
     max_new_tokens: int,
+    key: jax.Array,
 ) -> jax.Array:
     keys = random.split(key, max_new_tokens)
     generation = start

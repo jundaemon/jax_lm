@@ -41,7 +41,7 @@ def _get_y(data: jax.Array, start: jax.Array, block_size: int) -> jax.Array:
 
 @jax.jit(static_argnames=("batch_size", "block_size"))
 def batch_get(
-    key: jax.Array, data: jax.Array, batch_size: int, block_size: int
+    data: jax.Array, batch_size: int, block_size: int, key: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
     start = random.randint(
         key, shape=(batch_size,), minval=0, maxval=len(data) - block_size
