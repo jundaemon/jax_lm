@@ -8,6 +8,7 @@ from jax_lm.passes import (
     batch_forward_loss_backward,
     generate,
     init_embedding_table,
+    init_layer_norm,
     init_linear,
     init_transformer_block,
 )
@@ -17,7 +18,7 @@ VALID_RATIO = 0.1
 EPOCHS = 30_000
 BATCH_SIZE = 4
 BLOCK_SIZE = 8
-EMBEDDING_DIMS = 32
+N_EMBEDDINGS = 32
 HEADS = 4
 
 if __name__ == "__main__":
@@ -36,16 +37,17 @@ if __name__ == "__main__":
 
     params = {
         "token_embedding_table": init_embedding_table(
-            token_embedding_key, VOCAB_SIZE, EMBEDDING_DIMS
+            token_embedding_key, VOCAB_SIZE, N_EMBEDDINGS
         ),
         "position_embedding_table": init_embedding_table(
-            position_embedding_key, BLOCK_SIZE, EMBEDDING_DIMS
+            position_embedding_key, BLOCK_SIZE, N_EMBEDDINGS
         ),
         "transformer_blocks": tuple(
-            init_transformer_block(key, EMBEDDING_DIMS, HEADS)
+            init_transformer_block(key, N_EMBEDDINGS, HEADS)
             for key in random.split(block_key, 3)
         ),
-        "modelling_head": init_linear(modelling_head_key, EMBEDDING_DIMS, VOCAB_SIZE),
+        "final_layer_norm": init_layer_norm(N_EMBEDDINGS),
+        "modelling_head": init_linear(modelling_head_key, N_EMBEDDINGS, VOCAB_SIZE),
     }
 
     first_moment_estimates = init_moment_estimates(params)

@@ -11,8 +11,8 @@ def _cross_entropy_loss(logits: jax.Array, y: jax.Array) -> jax.Array:
 # wrapper function to reshape before passing it to actual loss calculations
 @jax.jit
 def batch_cross_entropy_loss(logits: jax.Array, y: jax.Array) -> jax.Array:
-    batch_size, block_size, embedding_dims = logits.shape
-    reshaped_logits = logits.reshape(batch_size * block_size, embedding_dims)
+    batch_size, block_size, n_embeddings = logits.shape
+    reshaped_logits = logits.reshape(batch_size * block_size, n_embeddings)
     reshaped_y = y.reshape(batch_size * block_size)
 
     # calculating the loss between the computed logits and the next actual token
