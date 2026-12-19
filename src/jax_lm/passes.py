@@ -248,8 +248,7 @@ def _forward_transformer_block(
 
 
 # full forward pass, written only for this architecture thus not portable
-@jax.jit
-def batch_forward(
+def _batch_forward(
     params: dict, X: jax.Array, key: jax.Array | None = None
 ) -> jax.Array:
     _, block_size = X.shape
@@ -295,7 +294,7 @@ def batch_forward(
 def batch_forward_loss(
     params: dict, X: jax.Array, y: jax.Array, key: jax.Array | None = None
 ) -> jax.Array:
-    logits = batch_forward(params, X, key)
+    logits = _batch_forward(params, X, key)
     loss = batch_cross_entropy_loss(logits, y)
     return loss
 
@@ -309,6 +308,7 @@ def batch_forward_loss_backward[T](
     return loss, dLs
 
 
+@jax.jit
 def generate(
     params: dict,
     start: jax.Array,
@@ -320,7 +320,7 @@ def generate(
     generation = start
     for i in range(max_new_tokens):
         cropped_generation = generation[:, -block_size:]
-        logits = batch_forward(params, cropped_generation)
+        logits = _batch_forward(params, cropped_generation)
 
         last_logits = logits[:, -1, :]
         next_chars = random.categorical(keys[i], logits=last_logits, axis=-1)

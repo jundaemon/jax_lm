@@ -3,7 +3,7 @@ import functools
 import jax
 import jax.numpy as jnp
 
-_LR = 1e-3
+_LR = 3e-4
 _BETA_1 = 0.9
 _BETA_2 = 0.999
 _EPS = 1e-8
