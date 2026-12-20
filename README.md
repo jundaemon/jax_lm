@@ -53,7 +53,7 @@ Red Ten looks view at looks at the pirateship and hit fighter.
 
 ## Acknowledgements
 
-Through this project, there were many resources that I found useful, they include the book [Deep Learning with JAX](https://www.manning.com/books/deep-learning-with-jax) by Grigory Sapunov and the lecture [Let's build GPT: from scratch, in code, spelled out](https://youtu.be/kCc8FmEb1nY?si=eZ-Zn_DwNlOeXwZw) by Andrej Karpathy.
+Through this project, there were many resources that I found useful, they include the book [Deep Learning with JAX](https://www.manning.com/books/deep-learning-with-jax) by Grigory Sapunov, the lecture [Let's build GPT: from scratch, in code, spelled out](https://youtu.be/kCc8FmEb1nY?si=eZ-Zn_DwNlOeXwZw) by Andrej Karpathy and of course, the [Attention Is All You Need](https://proceedings.neurips.cc/paper_files/paper/2017/file/3f5ee243547dee91fbd053c1c4a845aa-Paper.pdf) Paper.
 
 ## Disclaimer
 
