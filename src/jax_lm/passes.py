@@ -1,3 +1,5 @@
+import functools
+
 import jax
 import jax.numpy as jnp
 from jax import random
@@ -5,7 +7,7 @@ from jax import random
 from jax_lm.loss import batch_cross_entropy_loss
 
 _EPS = 1e-5
-_P = 0.4
+_P = 0.5
 
 
 def init_embedding_table(
@@ -308,6 +310,32 @@ def batch_forward_loss_backward[T](
     return loss, dLs
 
 
+# fmt: off
+def _step_generate(
+    params: dict,
+    block_size: int,
+    buffer: jax.Array,
+    step_util: tuple[jax.Array, jax.Array],
+) -> tuple[jax.Array, None]:
+    key, i = step_util
+    batch_size, _ = buffer.shape # the block size here is dynamic so I actually have to pass it in
+
+    # only start increasing the start index once the occupied buffer starts getting larger than block size
+    start_i = jnp.maximum(0, i - block_size + 1)
+    window = jax.lax.dynamic_slice(
+        buffer, start_indices=(0, start_i), slice_sizes=(batch_size, block_size)
+    )
+
+    logits = _batch_forward(params, window)
+    last_logits = logits[:, i - start_i]
+
+    next_chars = random.categorical(key, logits=last_logits, axis=-1)
+    updated_buffer = buffer.at[:, i + 1].set(next_chars)
+
+    return updated_buffer, None
+
+
+@jax.jit(static_argnames=("block_size", "max_new_tokens"))
 def generate(
     params: dict,
     start: jax.Array,
@@ -315,14 +343,20 @@ def generate(
     max_new_tokens: int,
     key: jax.Array,
 ) -> jax.Array:
+    batch_size, start_size = start.shape
     keys = random.split(key, max_new_tokens)
-    generation = start
-    for i in range(max_new_tokens):
-        cropped_generation = generation[:, -block_size:]
-        logits = _batch_forward(params, cropped_generation)
+    is_ = jnp.arange(start_size - 1, start_size - 1 + max_new_tokens)
 
-        last_logits = logits[:, -1, :]
-        next_chars = random.categorical(keys[i], logits=last_logits, axis=-1)
+    total_length = start_size + max_new_tokens
+    # putting a max here so dynamic_slice in _step_generate doesn't read out of bounds on short generations
+    buffer = jnp.zeros((batch_size, max(total_length, block_size)), dtype=start.dtype)
+    buffer = buffer.at[:, :start_size].set(start)
 
-        generation = jnp.concat((generation, next_chars[:, None]), axis=1)
-    return generation
+    final_buffer, _ = jax.lax.scan(
+        functools.partial(_step_generate, params, block_size),
+        init=buffer,
+        xs=(keys, is_),
+    )
+
+    return final_buffer[:, :total_length]
+# fmt: on
