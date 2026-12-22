@@ -263,7 +263,7 @@ def _batch_forward(
     position_embedding_table = params["position_embedding_table"]
     position_embeddings = _forward_embedding_table(
         position_embedding_table, jnp.arange(block_size)
-    )  # (batch_size, block_size, n_embeddings)
+    )  # (block_size, n_embeddings)
 
     residual_stream = token_embeddings + position_embeddings
 
